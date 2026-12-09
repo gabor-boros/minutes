@@ -4,7 +4,12 @@ on:
   push:
     branches:
       - main
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild (for example v0.4.1)
+        required: false
+        type: string
 
 concurrency:
   group: release-please-${{ github.workflow }}-${{ github.ref }}
@@ -34,12 +39,17 @@ jobs:
 
   build:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    if: >-
+      needs.release-please.outputs.release_created == 'true' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
       contents: write
+    env:
+      # A manual tag overrides the release created in this run.
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || needs.release-please.outputs.tag_name }}
     strategy:
       fail-fast: false
       matrix:
@@ -67,7 +77,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -87,6 +97,61 @@ jobs:
         with:
           tool: cross
 
+      - name: Sync lockfile with workspace version
+        shell: bash
+        # Release Please bumps workspace.package.version and leaves Cargo.lock behind.
+        # v0.4.1 does not contain the script, so keep that copy inline.
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/sync-workspace-lockfile.sh ]]; then
+            bash scripts/sync-workspace-lockfile.sh
+            exit 0
+          fi
+          version="$(awk '
+            $0 == "[workspace.package]" { in_pkg = 1; next }
+            in_pkg && /^\[/ { in_pkg = 0 }
+            in_pkg && $1 == "version" && $2 == "=" {
+              gsub(/"/, "", $3)
+              print $3
+              exit
+            }
+          ' Cargo.toml)"
+          test -n "$version"
+          awk -v version="$version" '
+            function flush(    i, line) {
+              for (i = 1; i <= n; i++) {
+                line = lines[i]
+                if (i == ver && !has_source)
+                  line = "version = \"" version "\""
+                print line
+              }
+              n = 0
+              ver = 0
+              has_source = 0
+            }
+            /^\[\[package\]\]/ {
+              if (n) flush()
+              in_pkg = 1
+              n = 1
+              lines[1] = $0
+              next
+            }
+            in_pkg && ($1 == "name" || $1 == "version" || $1 == "source" || $1 == "checksum") && $2 == "=" {
+              n++
+              lines[n] = $0
+              if ($1 == "version") ver = n
+              if ($1 == "source") has_source = 1
+              next
+            }
+            {
+              if (n) flush()
+              in_pkg = 0
+              print
+            }
+            END { if (n) flush() }
+          ' Cargo.lock > Cargo.lock.tmp
+          mv Cargo.lock.tmp Cargo.lock
+
       - name: Build
         shell: bash
         run: |
@@ -100,7 +165,7 @@ jobs:
       - name: Package
         shell: bash
         env:
-          TAG: ${{ needs.release-please.outputs.tag_name }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
@@ -144,7 +209,7 @@ jobs:
       - name: Upload release asset
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
-          tag_name: ${{ needs.release-please.outputs.tag_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
           files: |
             ${{ env.ASSET_PATH }}
             ${{ env.CHECKSUM_PATH }}
