@@ -44,7 +44,21 @@ tempo-url = "https://jira.example.com/"
 tempo-username = "..."
 tempo-password = "..."
 tempo-worker = "jdoe"
+
+[source-request-headers]
+X-Proxy-Token = "source-token"
+
+[target-request-headers]
+X-Proxy-Token = "target-token"
 ```
+
+`source-request-headers` and `target-request-headers` are sent on every HTTP
+request to that side. Repeatable flags use the same maps:
+`--source-request-header "Name: value"` and
+`--target-request-header "Name: value"`. One leading space after `:` is
+stripped. These two keys are not read from `MINUTES_*` variables. A header
+the backend already sets, such as `Authorization`, cannot be replaced.
+Timewarrior rejects a non-empty map.
 
 Environment overrides use a `MINUTES_` prefix and underscores
 (`MINUTES_TOGGL_API_TOKEN`, `MINUTES_SOURCE`, …).

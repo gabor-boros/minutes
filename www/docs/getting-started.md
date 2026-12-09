@@ -46,6 +46,8 @@ Options:
       --filter-project <REGEX>                 Regex filter applied to project names after fetch
       --table-sort-by <COLUMN>...              Sort overview table by these columns
       --table-hide-column <COLUMN>...          Hide these columns from the overview table
+      --source-request-header <HEADER>         Extra source request header (`Name: value`, repeatable)
+      --target-request-header <HEADER>         Extra target request header (`Name: value`, repeatable)
       --clockify-url <URL>                     Clockify API base URL
       --clockify-api-key <KEY>                 Clockify API key
       --clockify-workspace <ID>                Clockify workspace ID

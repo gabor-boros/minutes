@@ -23,9 +23,9 @@ pub async fn run(config: Config) -> Result<()> {
     let target_kind = config.target.expect("validated");
     let (start, end) = config.parse_window()?;
 
-    let source = Backend::build(source_kind, &config)
+    let source = Backend::build(source_kind, &config, &config.source_request_headers)
         .with_context(|| format!("failed to configure source `{source_kind}`"))?;
-    let target = Backend::build(target_kind, &config)
+    let target = Backend::build(target_kind, &config, &config.target_request_headers)
         .with_context(|| format!("failed to configure target `{target_kind}`"))?;
 
     let filter = build_filter(&config)?;

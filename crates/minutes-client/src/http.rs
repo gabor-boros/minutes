@@ -6,9 +6,11 @@
 //! [`HttpClientError::RequestError`]; non-success HTTP statuses map to
 //! [`HttpClientError::UnexpectedStatus`].
 
+use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client as ReqwestClient, Error as ReqwestError, Response, StatusCode, Url};
 use serde::Serialize;
 use thiserror::Error;
@@ -40,6 +42,69 @@ pub enum HttpClientError {
         /// Response body text (may be empty or truncated by the server).
         body: String,
     },
+    /// `name` is not a valid HTTP header name.
+    #[error("invalid HTTP header name `{name}`")]
+    InvalidHeaderName {
+        /// The rejected header name.
+        name: String,
+    },
+    /// The value for `name` is not a valid HTTP header value.
+    #[error("invalid HTTP header value for `{name}`")]
+    InvalidHeaderValue {
+        /// Header name whose value was rejected.
+        name: String,
+    },
+    /// Two header names match when compared case-insensitively.
+    #[error("duplicate HTTP header `{name}`")]
+    DuplicateHeader {
+        /// The repeated header name.
+        name: String,
+    },
+    /// `name` is already set on the client and cannot be replaced.
+    #[error("HTTP header `{name}` is already set and cannot be replaced")]
+    HeaderAlreadySet {
+        /// Canonical (lowercase) header name.
+        name: String,
+    },
+}
+
+/// Checks that each `(name, value)` pair is one valid HTTP header.
+///
+/// Names are compared case-insensitively, so `X-Token` and `x-token` are a
+/// duplicate. Header values may be empty. They must be visible ASCII (HTTP
+/// forbids CR and LF).
+///
+/// # Errors
+///
+/// Returns [`HttpClientError::InvalidHeaderName`],
+/// [`HttpClientError::InvalidHeaderValue`], or
+/// [`HttpClientError::DuplicateHeader`].
+pub fn validate_request_headers<I, N, V>(headers: I) -> Result<(), HttpClientError>
+where
+    I: IntoIterator<Item = (N, V)>,
+    N: AsRef<str>,
+    V: AsRef<str>,
+{
+    let mut seen = HeaderMap::new();
+    for (name, value) in headers {
+        let name = name.as_ref();
+        let value = value.as_ref();
+        let header_name =
+            HeaderName::from_str(name).map_err(|_| HttpClientError::InvalidHeaderName {
+                name: name.to_owned(),
+            })?;
+        if seen.contains_key(&header_name) {
+            return Err(HttpClientError::DuplicateHeader {
+                name: name.to_owned(),
+            });
+        }
+        let header_value =
+            HeaderValue::from_str(value).map_err(|_| HttpClientError::InvalidHeaderValue {
+                name: name.to_owned(),
+            })?;
+        seen.insert(header_name, header_value);
+    }
+    Ok(())
 }
 
 /// HTTP client bound to a single API base URL.
@@ -48,10 +113,28 @@ pub enum HttpClientError {
 /// then use [`HttpClient::get`] / [`HttpClient::post`] / [`HttpClient::post_json`]
 /// for requests. Paths passed to [`HttpClient::join_url`] are resolved against
 /// the base URL using [`Url::join`].
-#[derive(Debug)]
 pub struct HttpClient {
     base_url: Url,
+    /// Headers sent on every request. Values are omitted from [`Debug`].
+    default_headers: HeaderMap,
     client: ReqwestClient,
+}
+
+#[allow(clippy::missing_fields_in_debug)] // header values and the reqwest client can contain secrets
+impl fmt::Debug for HttpClient {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<&str> = self
+            .default_headers
+            .keys()
+            .map(HeaderName::as_str)
+            .collect();
+        names.sort_unstable();
+        formatter
+            .debug_struct("HttpClient")
+            .field("base_url", &self.base_url.as_str())
+            .field("default_header_names", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpClient {
@@ -85,13 +168,68 @@ impl HttpClient {
         default_headers: HeaderMap,
     ) -> Result<Self, HttpClientError> {
         let base_url = Url::parse(base_url).map_err(HttpClientError::UrlParseError)?;
-        let client = ReqwestClient::builder()
-            .default_headers(default_headers)
-            .timeout(DEFAULT_TIMEOUT)
-            .build()
-            .map_err(HttpClientError::ClientBuildError)?;
+        let client = build_reqwest_client(&default_headers)?;
 
-        Ok(Self { base_url, client })
+        Ok(Self {
+            base_url,
+            default_headers,
+            client,
+        })
+    }
+
+    /// Adds `headers` to the set sent on every request.
+    ///
+    /// Existing header names are kept. Comparison is case-insensitive, so
+    /// `Authorization` cannot replace `authorization`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpClientError::InvalidHeaderName`] or
+    /// [`HttpClientError::InvalidHeaderValue`] when a pair is not valid HTTP,
+    /// or [`HttpClientError::HeaderAlreadySet`] when `headers` names a header
+    /// this client already sends.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use minutes_client::http::HttpClient;
+    ///
+    /// let client = HttpClient::new("https://api.example.com/")
+    ///     .unwrap()
+    ///     .with_extra_headers([("X-Proxy-Token", "secret")])
+    ///     .unwrap();
+    /// ```
+    pub fn with_extra_headers<I, N, V>(mut self, headers: I) -> Result<Self, HttpClientError>
+    where
+        I: IntoIterator<Item = (N, V)>,
+        N: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let mut changed = false;
+        for (name, value) in headers {
+            let name = name.as_ref();
+            let value = value.as_ref();
+            let header_name =
+                HeaderName::from_str(name).map_err(|_| HttpClientError::InvalidHeaderName {
+                    name: name.to_owned(),
+                })?;
+            if self.default_headers.contains_key(&header_name) {
+                return Err(HttpClientError::HeaderAlreadySet {
+                    name: header_name.as_str().to_owned(),
+                });
+            }
+            let header_value =
+                HeaderValue::from_str(value).map_err(|_| HttpClientError::InvalidHeaderValue {
+                    name: name.to_owned(),
+                })?;
+            self.default_headers.insert(header_name, header_value);
+            changed = true;
+        }
+
+        if changed {
+            self.client = build_reqwest_client(&self.default_headers)?;
+        }
+        Ok(self)
     }
 
     /// Sends a GET request to `url`.
@@ -192,6 +330,14 @@ impl HttpClient {
     }
 }
 
+fn build_reqwest_client(default_headers: &HeaderMap) -> Result<ReqwestClient, HttpClientError> {
+    ReqwestClient::builder()
+        .default_headers(default_headers.clone())
+        .timeout(DEFAULT_TIMEOUT)
+        .build()
+        .map_err(HttpClientError::ClientBuildError)
+}
+
 /// Rejects responses whose status is outside the 2xx success range.
 ///
 /// # Errors
@@ -211,7 +357,7 @@ async fn handle_response(response: Response) -> Result<Response, HttpClientError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::header::{HeaderName, HeaderValue};
+    use reqwest::header::AUTHORIZATION;
     use serde_json::json;
     use wiremock::matchers::{body_string, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -400,6 +546,74 @@ mod tests {
             }
             other => panic!("expected UnexpectedStatus, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn debug_lists_header_names_without_values() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-proxy-token"),
+            HeaderValue::from_static("secret-value"),
+        );
+        let client =
+            HttpClient::with_default_headers("https://api.example.com/", headers).expect("client");
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("x-proxy-token"), "{rendered}");
+        assert!(!rendered.contains("secret-value"), "{rendered}");
+    }
+
+    #[test]
+    fn validate_request_headers_rejects_invalid_name_value_and_duplicates() {
+        let err = validate_request_headers([("Bad Name", "x")]).expect_err("name");
+        assert!(matches!(err, HttpClientError::InvalidHeaderName { .. }));
+
+        let err = validate_request_headers([("X-Token", "bad\nvalue")]).expect_err("value");
+        assert!(matches!(err, HttpClientError::InvalidHeaderValue { .. }));
+
+        let err =
+            validate_request_headers([("X-Token", "a"), ("x-token", "b")]).expect_err("duplicate");
+        assert!(matches!(err, HttpClientError::DuplicateHeader { .. }));
+        assert!(err.to_string().contains("x-token"));
+    }
+
+    #[test]
+    fn validate_request_headers_accepts_distinct_headers() {
+        validate_request_headers([("X-Token", "a"), ("X-Other", "")]).expect("valid");
+    }
+
+    #[test]
+    fn with_extra_headers_rejects_existing_name() {
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer built-in"));
+        let client =
+            HttpClient::with_default_headers("https://api.example.com/", headers).expect("client");
+        let err = client
+            .with_extra_headers([("Authorization", "Bearer other")])
+            .expect_err("collision");
+        assert!(matches!(err, HttpClientError::HeaderAlreadySet { .. }));
+        assert!(err.to_string().contains("authorization"));
+    }
+
+    #[tokio::test]
+    async fn with_extra_headers_sends_added_and_existing_headers() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/entries"))
+            .and(header("authorization", "Bearer built-in"))
+            .and(header("x-proxy-token", "secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&server)
+            .await;
+
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer built-in"));
+        let client = HttpClient::with_default_headers(&server.uri(), headers)
+            .expect("client")
+            .with_extra_headers([("X-Proxy-Token", "secret")])
+            .expect("extra headers");
+        let url = client.join_url("/entries").expect("join");
+        let response = client.get(url).await.expect("GET succeeds");
+        assert!(response.status().is_success());
     }
 
     #[tokio::test]

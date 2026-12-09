@@ -102,6 +102,24 @@ impl TempoClient {
         })
     }
 
+    /// Sends `headers` on every request.
+    ///
+    /// `authorization` is set by this client and cannot be replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a header name or value is invalid, or when
+    /// `headers` includes `authorization`.
+    pub fn with_request_headers<I, N, V>(mut self, headers: I) -> Result<Self, TempoError>
+    where
+        I: IntoIterator<Item = (N, V)>,
+        N: AsRef<str>,
+        V: AsRef<str>,
+    {
+        self.client = self.client.with_extra_headers(headers)?;
+        Ok(self)
+    }
+
     /// Maps a Tempo search hit onto one [`Entry`].
     ///
     /// Billable/unbillable seconds collapse into a single [`WorkInterval`]:
@@ -379,6 +397,46 @@ mod tests {
         let err = TempoClient::new("https://jira.example.com/", "user", "pass", "")
             .expect_err("empty worker");
         assert!(matches!(err, TempoError::CredentialsRequired));
+    }
+
+    #[test]
+    fn with_request_headers_rejects_authorization_override() {
+        let client = TempoClient::new("https://jira.example.com/", "steve", "rogers", "worker")
+            .expect("client");
+        let err = client
+            .with_request_headers([("Authorization", "Bearer other")])
+            .expect_err("reserved header");
+        assert!(err.to_string().contains("already set"));
+    }
+
+    #[tokio::test]
+    async fn fetch_entries_sends_request_headers() {
+        let server = MockServer::start().await;
+        let (start, end) = sample_window();
+
+        Mock::given(method("POST"))
+            .and(path("/rest/tempo-timesheets/4/worklogs/search"))
+            .and(header("authorization", expected_basic_auth().as_str()))
+            .and(header("x-proxy-token", "secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+
+        let client = TempoClient::new(
+            &format!("{}/", server.uri()),
+            "steve",
+            "rogers",
+            "steve-rogers",
+        )
+        .expect("client")
+        .with_request_headers([("X-Proxy-Token", "secret")])
+        .expect("headers");
+
+        let entries = client
+            .fetch_entries(&FetchOpts::new(start, end))
+            .await
+            .expect("fetch");
+        assert_eq!(entries, Vec::new());
     }
 
     #[tokio::test]

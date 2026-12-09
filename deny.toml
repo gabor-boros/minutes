@@ -16,6 +16,8 @@ yanked = "warn"
 ignore = [
     # Transitive via indicatif 0.17; no safe upgrade until indicatif migrates.
     { id = "RUSTSEC-2025-0119", reason = "number_prefix unmaintained; pulled in by indicatif 0.17" },
+    # Direct dependency. Every chrono release is affected and none is patched.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no patched release, still used for date parsing" },
 ]
 
 [licenses]

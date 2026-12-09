@@ -33,6 +33,8 @@ After the config file is loaded, `MINUTES_*` environment variables override matc
 
 Precedence: **CLI flags > environment > `.minutes.toml` > defaults**.
 
+`source-request-headers` and `target-request-headers` are the exception: they are not read from `MINUTES_*` variables. Set them in `.minutes.toml` or with repeatable `--source-request-header` / `--target-request-header` flags (`Name: value`). One leading space after `:` is stripped. A flag overrides only the header names it sets.
+
 ## Common configuration
 
 | Config option | Kind | Description | Example | Available options |
@@ -46,11 +48,13 @@ Precedence: **CLI flags > environment > `.minutes.toml` > defaults**.
 | force-billed-duration | bool | Treat the total spent time as billable time | force-billed-duration = true | |
 | round-to-closest-minute | bool | Round time to closest minute, even if the closest minute is 0 (zero) | round-to-closest-minute = true | |
 | source | string | Fetch source name | source = "tempo" | `clockify`, `harvest`, `tempo`, `timewarrior`, `toggl` |
+| source-request-headers | map | Extra HTTP headers sent on every source request. Names the backend already sets (authentication, account, user-agent) cannot be replaced. Timewarrior rejects a non-empty map | See the example below | |
 | start | string | Start date for fetching entries (must match `date-format`) | start = "2021-10-01" | |
 | table-hide-column | []string | Hide the specified columns of the printed overview table | table-hide-column = ["start", "end"] | `summary`, `project`, `client`, `start`, `end` |
 | table-sort-by | []string | Sort the printed table by the given column; each option can have a `-` prefix for descending sort | table-sort-by = ["start", "task"] | `task`, `summary`, `project`, `client`, `start`, `end`, `billable`, `unbillable` |
-| target | string | Upload target name | target = "tempo" | Check the list of available targets |
 | tags-as-tasks-regex | string | Regex of the task pattern | tags-as-tasks-regex = '[A-Z]{2,7}-\d{1,6}' | |
+| target | string | Upload target name | target = "tempo" | Check the list of available targets |
+| target-request-headers | map | Extra HTTP headers sent on every target request. Same rules as `source-request-headers` | See the example below | |
 
 Per-backend user IDs use dedicated keys such as `clockify-user`, `harvest-user`, `toggl-user`, and `tempo-worker` (see source/target docs). There is no generic `source-user` / `target-user`.
 
@@ -91,4 +95,11 @@ table-sort-by = [
 table-hide-column = [
     "end"
 ]
+
+[source-request-headers]
+X-Proxy-Token = "source-token"
+CF-Access-Client-Id = "source-id"
+
+[target-request-headers]
+X-Proxy-Token = "target-token"
 ```

@@ -3,10 +3,12 @@
 //! Flags that are unset serialize as omitted fields so figment can keep values
 //! from the config file and environment layers.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::Parser;
-use serde::Serialize;
+use minutes_client::http::validate_request_headers;
+use serde::{Serialize, Serializer};
 
 use crate::tracker::Tracker;
 
@@ -101,6 +103,30 @@ pub struct Cli {
     #[arg(long, value_name = "COLUMN", num_args = 1..)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_hide_column: Vec<String>,
+
+    /// Extra HTTP header sent on every source request (`Name: value`). Repeatable.
+    #[arg(
+        long = "source-request-header",
+        value_name = "HEADER",
+        value_parser = parse_request_header
+    )]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_header_pairs"
+    )]
+    pub source_request_headers: Vec<(String, String)>,
+
+    /// Extra HTTP header sent on every target request (`Name: value`). Repeatable.
+    #[arg(
+        long = "target-request-header",
+        value_name = "HEADER",
+        value_parser = parse_request_header
+    )]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_header_pairs"
+    )]
+    pub target_request_headers: Vec<(String, String)>,
 
     /// Clockify API base URL (default `https://api.clockify.me/api/v1/`).
     #[arg(long, value_name = "URL")]
@@ -224,6 +250,8 @@ impl Cli {
             filter_project: None,
             table_sort_by: Vec::new(),
             table_hide_column: Vec::new(),
+            source_request_headers: Vec::new(),
+            target_request_headers: Vec::new(),
             clockify_url: None,
             clockify_api_key: None,
             clockify_workspace: None,
@@ -245,5 +273,76 @@ impl Cli {
             toggl_workspace: None,
             toggl_user: None,
         }
+    }
+}
+
+/// Parses `Name: value`. One leading space after `:` is stripped.
+fn parse_request_header(raw: &str) -> Result<(String, String), String> {
+    let Some((name, value)) = raw.split_once(':') else {
+        return Err(format!("invalid header `{raw}`: expected NAME:VALUE"));
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("header name is empty".to_owned());
+    }
+    let value = value.strip_prefix(' ').unwrap_or(value);
+    validate_request_headers([(name, value)]).map_err(|err| err.to_string())?;
+    Ok((name.to_owned(), value.to_owned()))
+}
+
+/// Serializes header pairs as a map so figment can merge them with TOML tables.
+fn serialize_header_pairs<S>(headers: &[(String, String)], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect::<BTreeMap<_, _>>()
+        .serialize(serializer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_header_flags_parse_name_value_pairs() {
+        let cli = Cli::try_parse_from([
+            "minutes",
+            "--source-request-header",
+            "X-Token: secret",
+            "--source-request-header",
+            "X-Empty:",
+            "--target-request-header",
+            "X-Id:abc",
+        ])
+        .expect("parse");
+
+        assert_eq!(
+            cli.source_request_headers,
+            vec![
+                ("X-Token".to_owned(), "secret".to_owned()),
+                ("X-Empty".to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(
+            cli.target_request_headers,
+            vec![("X-Id".to_owned(), "abc".to_owned())]
+        );
+    }
+
+    #[test]
+    fn request_header_flag_requires_colon() {
+        let err = Cli::try_parse_from(["minutes", "--source-request-header", "NoColon"])
+            .expect_err("missing colon");
+        assert!(err.to_string().contains("NAME:VALUE"));
+    }
+
+    #[test]
+    fn request_header_flag_rejects_invalid_name() {
+        let err = Cli::try_parse_from(["minutes", "--source-request-header", "Bad Name: value"])
+            .expect_err("invalid name");
+        assert!(err.to_string().contains("invalid HTTP header name"));
     }
 }

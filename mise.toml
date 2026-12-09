@@ -2,11 +2,11 @@
 lockfile = true
 
 [tools]
-"npm:@commitlint/cli" = "19.8"
-"npm:@commitlint/config-conventional" = "19.8"
-pre-commit = "4.2"
-rust = "1.99"
-python = "3.12"
+"npm:@commitlint/cli" = "21.3"
+"npm:@commitlint/config-conventional" = "21.3"
+pre-commit = "4.7"
+rust = "1.100"
+python = "3.15"
 
 [tasks.build]
 description = "Build the project for development"

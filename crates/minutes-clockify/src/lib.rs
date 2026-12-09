@@ -123,6 +123,24 @@ impl ClockifyClient {
         self
     }
 
+    /// Sends `headers` on every request.
+    ///
+    /// `x-api-key` is set by this client and cannot be replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a header name or value is invalid, or when
+    /// `headers` includes `x-api-key`.
+    pub fn with_request_headers<I, N, V>(mut self, headers: I) -> Result<Self, ClockifyError>
+    where
+        I: IntoIterator<Item = (N, V)>,
+        N: AsRef<str>,
+        V: AsRef<str>,
+    {
+        self.client = self.client.with_extra_headers(headers)?;
+        Ok(self)
+    }
+
     /// User-scoped list path used by fetch.
     fn fetch_time_entries_path(&self) -> String {
         format!(
@@ -488,6 +506,43 @@ mod tests {
     fn new_rejects_empty_api_key() {
         let err = ClockifyClient::new("ws", "user", "").expect_err("empty key");
         assert!(matches!(err, ClockifyError::ApiKeyRequired));
+    }
+
+    #[test]
+    fn with_request_headers_rejects_api_key_override() {
+        let client =
+            ClockifyClient::with_base_url("https://api.example.com/", "ws", "user", "token")
+                .expect("client");
+        let err = client
+            .with_request_headers([("X-Api-Key", "other")])
+            .expect_err("reserved header");
+        assert!(err.to_string().contains("already set"));
+    }
+
+    #[tokio::test]
+    async fn fetch_entries_sends_request_headers() {
+        let server = MockServer::start().await;
+        let (start, end) = sample_window();
+
+        Mock::given(method("GET"))
+            .and(path("/workspaces/ws/user/user/time-entries"))
+            .and(header("x-api-key", "t-o-k-e-n"))
+            .and(header("x-proxy-token", "secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+
+        let client =
+            ClockifyClient::with_base_url(&format!("{}/", server.uri()), "ws", "user", "t-o-k-e-n")
+                .expect("client")
+                .with_request_headers([("X-Proxy-Token", "secret")])
+                .expect("headers");
+
+        let entries = client
+            .fetch_entries(&FetchOpts::new(start, end))
+            .await
+            .expect("fetch");
+        assert_eq!(entries, Vec::new());
     }
 
     #[tokio::test]

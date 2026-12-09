@@ -1,11 +1,13 @@
 //! Layered configuration: defaults → TOML → `MINUTES_*` env → CLI flags.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, Provider};
+use minutes_client::http::validate_request_headers;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +61,19 @@ pub struct Config {
     pub table_sort_by: Vec<String>,
     /// Column names hidden from the overview table.
     pub table_hide_column: Vec<String>,
+
+    /// Extra HTTP headers sent on every source request.
+    ///
+    /// Keys are header names and values are header values. Names the backend
+    /// already sets cannot be replaced. Timewarrior does not accept headers.
+    /// Set this in `.minutes.toml` or with repeatable `--source-request-header`
+    /// flags. It is not read from `MINUTES_*` environment variables.
+    pub source_request_headers: BTreeMap<String, String>,
+    /// Extra HTTP headers sent on every target request.
+    ///
+    /// Same rules as [`Self::source_request_headers`], using
+    /// `--target-request-header`.
+    pub target_request_headers: BTreeMap<String, String>,
 
     // --- Clockify ---
     pub clockify_url: Option<String>,
@@ -140,7 +155,8 @@ impl Config {
     /// # Errors
     ///
     /// Returns an error when source/target are missing or equal, when the
-    /// fetch window is inverted, or when a regex is invalid.
+    /// fetch window is inverted, when a regex is invalid, or when a request
+    /// header name, value, or case-insensitive duplicate is invalid.
     pub fn validate(&self) -> Result<()> {
         let source = self
             .source
@@ -168,6 +184,11 @@ impl Config {
         if let Some(pattern) = &self.filter_project {
             Regex::new(pattern).with_context(|| format!("invalid filter-project `{pattern}`"))?;
         }
+
+        validate_request_headers(&self.source_request_headers)
+            .context("invalid source-request-headers")?;
+        validate_request_headers(&self.target_request_headers)
+            .context("invalid target-request-headers")?;
 
         Ok(())
     }
@@ -339,6 +360,115 @@ toggl-api-token = "from-file"
             ensure_trailing_slash("https://jira.example.com/"),
             "https://jira.example.com/"
         );
+    }
+
+    fn distinct_trackers() -> Config {
+        let mut config = Config::defaults();
+        config.source = Some(Tracker::Toggl);
+        config.target = Some(Tracker::Tempo);
+        config
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn request_headers_load_from_file_and_cli_overrides_one_key() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                CONFIG_FILE_NAME,
+                r#"
+source = "toggl"
+target = "tempo"
+
+[source-request-headers]
+X-Proxy-Token = "from-file"
+X-Other = "keep"
+
+[target-request-headers]
+X-Proxy-Token = "target-file"
+"#,
+            )?;
+
+            let cli = Cli {
+                source_request_headers: vec![("X-Proxy-Token".to_owned(), "from-cli".to_owned())],
+                ..Cli::empty_for_test()
+            };
+
+            let config: Config = Figment::new()
+                .merge(Serialized::defaults(Config::defaults()))
+                .merge(Toml::file(CONFIG_FILE_NAME))
+                .merge(minutes_env())
+                .merge(Serialized::defaults(&cli))
+                .extract()?;
+
+            assert_eq!(
+                config
+                    .source_request_headers
+                    .get("X-Proxy-Token")
+                    .map(String::as_str),
+                Some("from-cli")
+            );
+            assert_eq!(
+                config
+                    .source_request_headers
+                    .get("X-Other")
+                    .map(String::as_str),
+                Some("keep")
+            );
+            assert_eq!(
+                config
+                    .target_request_headers
+                    .get("X-Proxy-Token")
+                    .map(String::as_str),
+                Some("target-file")
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn validate_accepts_request_headers() {
+        let mut config = distinct_trackers();
+        config
+            .source_request_headers
+            .insert("X-Token".to_owned(), "abc".to_owned());
+        config
+            .target_request_headers
+            .insert("X-Token".to_owned(), "def".to_owned());
+        config.validate().expect("valid headers");
+    }
+
+    #[test]
+    fn validate_rejects_invalid_source_request_header_name() {
+        let mut config = distinct_trackers();
+        config
+            .source_request_headers
+            .insert("Bad Name".to_owned(), "x".to_owned());
+        let err = config.validate().expect_err("bad name");
+        assert!(err.to_string().contains("source-request-headers"));
+    }
+
+    #[test]
+    fn validate_rejects_invalid_target_request_header_value() {
+        let mut config = distinct_trackers();
+        config
+            .target_request_headers
+            .insert("X-Token".to_owned(), "bad\nvalue".to_owned());
+        let err = config.validate().expect_err("bad value");
+        assert!(err.to_string().contains("target-request-headers"));
+    }
+
+    #[test]
+    fn validate_rejects_case_insensitive_duplicate_headers() {
+        let mut config = distinct_trackers();
+        config
+            .source_request_headers
+            .insert("X-Token".to_owned(), "a".to_owned());
+        config
+            .source_request_headers
+            .insert("x-token".to_owned(), "b".to_owned());
+        let err = config.validate().expect_err("duplicate");
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("duplicate"), "{rendered}");
     }
 
     #[test]

@@ -148,6 +148,24 @@ impl TogglClient {
         self
     }
 
+    /// Sends `headers` on every request.
+    ///
+    /// `authorization` is set by this client and cannot be replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a header name or value is invalid, or when
+    /// `headers` includes `authorization`.
+    pub fn with_request_headers<I, N, V>(mut self, headers: I) -> Result<Self, TogglError>
+    where
+        I: IntoIterator<Item = (N, V)>,
+        N: AsRef<str>,
+        V: AsRef<str>,
+    {
+        self.client = self.client.with_extra_headers(headers)?;
+        Ok(self)
+    }
+
     /// Workspace-scoped create path used by push.
     fn create_time_entries_path(&self) -> String {
         format!("api/v9/workspaces/{}/time_entries", self.workspace_id)
@@ -512,6 +530,46 @@ mod tests {
     fn new_rejects_empty_user_id() {
         let err = TogglClient::new(1, "", "token").expect_err("empty user");
         assert!(matches!(err, TogglError::UserIdRequired));
+    }
+
+    #[test]
+    fn with_request_headers_rejects_authorization_override() {
+        let client = TogglClient::with_base_url("https://api.example.com/", 1, "42", "token")
+            .expect("client");
+        let err = client
+            .with_request_headers([("Authorization", "Bearer other")])
+            .expect_err("reserved header");
+        assert!(err.to_string().contains("already set"));
+    }
+
+    #[tokio::test]
+    async fn fetch_entries_sends_request_headers() {
+        let server = MockServer::start().await;
+        let (start, end) = sample_window();
+
+        Mock::given(method("GET"))
+            .and(path("/reports/api/v2/details"))
+            .and(header("authorization", expected_basic_auth().as_str()))
+            .and(header("x-proxy-token", "secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "total_count": 0,
+                "per_page": 50,
+                "data": []
+            })))
+            .mount(&server)
+            .await;
+
+        let client =
+            TogglClient::with_base_url(&format!("{}/", server.uri()), 1234, "777", "t-o-k-e-n")
+                .expect("client")
+                .with_request_headers([("X-Proxy-Token", "secret")])
+                .expect("headers");
+
+        let entries = client
+            .fetch_entries(&FetchOpts::new(start, end))
+            .await
+            .expect("fetch");
+        assert_eq!(entries, Vec::new());
     }
 
     #[tokio::test]

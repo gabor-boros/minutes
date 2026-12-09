@@ -43,8 +43,8 @@ jobs:
           tool: cargo-audit
 
       - name: Audit dependencies
-        # Match deny.toml ignore for the known unmaintained transitive advisory.
-        run: cargo audit --deny warnings --ignore RUSTSEC-2025-0119
+        # Match deny.toml ignores for unmaintained crates that have no patched release.
+        run: cargo audit --deny warnings --ignore RUSTSEC-2025-0119 --ignore RUSTSEC-2026-0543
 
   cargo-deny:
     name: cargo-deny
