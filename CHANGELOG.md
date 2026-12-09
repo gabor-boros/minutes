@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.2](https://github.com/gabor-boros/minutes/compare/v0.4.1...v0.4.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* ensure lock file is in sync ([5493976](https://github.com/gabor-boros/minutes/commit/54939761ddb3373366540b9826ee022be28306ed))
+
 ## [0.4.1](https://github.com/gabor-boros/minutes/compare/v0.4.0...v0.4.1) (2026-12-09)
 
 
