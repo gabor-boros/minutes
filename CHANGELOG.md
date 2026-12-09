@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1](https://github.com/gabor-boros/minutes/compare/v0.4.0...v0.4.1) (2026-12-09)
+
+
+### Features
+
+* add source and target header config ([66d6203](https://github.com/gabor-boros/minutes/commit/66d620305337aa819ae3539c9be01d1f3f9abb7e))
+
 ## [0.4.0](https://github.com/gabor-boros/minutes/compare/v0.3.4...v0.4.0) (2026-10-31)
 
 
